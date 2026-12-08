@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// SmartFlow Firestore Security Rules
+// Note: Express backend accesses Firestore via Firebase Admin SDK, which bypasses these rules
+// and enforces RBAC + organizationId isolation at the API middleware/service layer.
+// These rules protect direct client SDK reads/writes (e.g., real-time notification listeners).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function belongsToOrg(orgId) {
+      return isAuthenticated() && getUserData().organizationId == orgId;
+    }
+
+    match /organizations/{orgId} {
+      allow read: if belongsToOrg(orgId);
+      allow write: if false; // Managed via Express Admin API
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || belongsToOrg(resource.data.organizationId));
+      allow write: if false; // Managed via Express Admin API
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated()
+        && resource.data.organizationId == getUserData().organizationId
+        && (resource.data.recipientId == request.auth.uid || resource.data.recipientId == 'ALL');
+      allow update: if isAuthenticated()
+        && resource.data.recipientId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt']);
+      allow create, delete: if false;
+    }
+
+    match /{collectionName}/{docId} {
+      allow read: if isAuthenticated()
+        && collectionName in ['departments', 'tasks', 'workflows', 'approvals', 'equipment', 'maintenanceRequests', 'activityLogs', 'escalationRules']
+        && belongsToOrg(resource.data.organizationId);
+      allow write: if false; // All mutations go through Express backend validation & RBAC
+    }
+  }
+}
